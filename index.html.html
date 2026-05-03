@@ -1,0 +1,1099 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CPU Scheduler ✦</title>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;400;600;700;900&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --lime: #c8ff00;
+  --pink: #ff2d78;
+  --blue: #00d4ff;
+  --purple: #b388ff;
+  --orange: #ff7043;
+  --mint: #00ffc3;
+  --bg: #0d0d12;
+  --card: rgba(255,255,255,0.04);
+  --card-border: rgba(255,255,255,0.09);
+  --text: #f5f5f0;
+  --muted: rgba(255,255,255,0.38);
+  --glass: rgba(255,255,255,0.06);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'DM Mono', monospace;
+  min-height: 100vh;
+  overflow-x: hidden;
+  cursor: default;
+}
+
+/* Animated bg blobs */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 600px 400px at 10% 20%, rgba(200,255,0,0.07) 0%, transparent 70%),
+    radial-gradient(ellipse 500px 500px at 90% 80%, rgba(255,45,120,0.08) 0%, transparent 70%),
+    radial-gradient(ellipse 400px 400px at 50% 50%, rgba(0,212,255,0.05) 0%, transparent 70%);
+  pointer-events: none;
+  z-index: 0;
+  animation: blobshift 12s ease-in-out infinite alternate;
+}
+
+@keyframes blobshift {
+  0% { filter: blur(0px); }
+  100% { filter: blur(2px); opacity: 0.8; }
+}
+
+/* Noise overlay */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.4;
+}
+
+.wrap {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 5rem;
+  position: relative;
+  z-index: 2;
+}
+
+/* ── HEADER ── */
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 2.5rem;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.header-title {
+  font-family: 'Unbounded', sans-serif;
+  font-weight: 900;
+  font-size: clamp(2rem, 5vw, 3.2rem);
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.title-line1 { color: var(--lime); display: block; }
+.title-line2 { color: var(--text); display: block; }
+
+.header-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.65rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 6px 14px;
+  border-radius: 99px;
+}
+
+.pill-lime { background: rgba(200,255,0,0.12); color: var(--lime); border: 1px solid rgba(200,255,0,0.25); }
+.pill-pink { background: rgba(255,45,120,0.12); color: var(--pink); border: 1px solid rgba(255,45,120,0.25); }
+
+.dot-live {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--lime);
+  animation: pulse-live 1.5s ease-in-out infinite;
+  flex-shrink: 0;
+}
+@keyframes pulse-live {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.7); }
+}
+
+/* ── BENTO GRID ── */
+.bento {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  grid-template-rows: auto;
+  gap: 14px;
+}
+
+.bento-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 1.25rem;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.2s, transform 0.2s;
+}
+
+.bento-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.04) 0%, transparent 60%);
+  pointer-events: none;
+}
+
+.bento-card:hover { border-color: rgba(255,255,255,0.16); }
+
+.card-tag {
+  font-size: 0.6rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-tag::before {
+  content: '';
+  width: 16px;
+  height: 1px;
+  background: currentColor;
+}
+
+/* ── ALGO SELECTOR ── */
+.algo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 1.25rem;
+}
+
+.algo-btn {
+  background: rgba(255,255,255,0.03);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 10px 10px 8px;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.34,1.56,0.64,1);
+  text-align: left;
+}
+
+.algo-btn:hover {
+  background: rgba(255,255,255,0.07);
+  transform: scale(1.03);
+}
+
+.algo-btn.active {
+  border-color: var(--lime);
+  background: rgba(200,255,0,0.08);
+  transform: scale(1.03);
+}
+
+.algo-btn .aname {
+  display: block;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 3px;
+  letter-spacing: -0.01em;
+}
+
+.algo-btn.active .aname { color: var(--lime); }
+
+.algo-btn .adesc {
+  display: block;
+  font-size: 0.6rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* ── QUANTUM ROW ── */
+.q-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(200,255,0,0.06);
+  border: 1px solid rgba(200,255,0,0.18);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 1.25rem;
+}
+
+.q-row label {
+  font-size: 0.68rem;
+  color: var(--lime);
+  flex: 1;
+  font-weight: 500;
+}
+
+.q-row input {
+  width: 54px;
+  background: rgba(200,255,0,0.1);
+  border: 1px solid rgba(200,255,0,0.3);
+  border-radius: 8px;
+  color: var(--lime);
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 6px 8px;
+  text-align: center;
+  outline: none;
+}
+
+.q-row span { font-size: 0.68rem; color: var(--lime); opacity: 0.6; }
+
+/* ── PROCESS TABLE ── */
+.proc-cols {
+  display: grid;
+  grid-template-columns: 40px 1fr 1fr 1fr 26px;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.proc-cols span {
+  font-size: 0.58rem;
+  color: var(--muted);
+  text-align: center;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.proc-row {
+  display: grid;
+  grid-template-columns: 40px 1fr 1fr 1fr 26px;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 5px;
+  animation: rowSlide 0.2s ease;
+}
+
+@keyframes rowSlide {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.proc-row input {
+  background: rgba(255,255,255,0.05);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: 'DM Mono', monospace;
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 7px 4px;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+  width: 100%;
+}
+
+.proc-row input:focus {
+  border-color: var(--blue);
+  background: rgba(0,212,255,0.07);
+}
+
+.proc-row input.pid { font-family: 'Unbounded', sans-serif; font-size: 0.68rem; font-weight: 700; }
+
+.del-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 1rem;
+  border-radius: 6px;
+  padding: 3px 5px;
+  transition: all 0.15s;
+  line-height: 1;
+}
+
+.del-btn:hover { color: var(--pink); background: rgba(255,45,120,0.12); }
+
+.add-btn {
+  width: 100%;
+  background: none;
+  border: 1px dashed rgba(255,255,255,0.15);
+  border-radius: 10px;
+  color: var(--muted);
+  font-family: 'DM Mono', monospace;
+  font-size: 0.7rem;
+  padding: 8px;
+  cursor: pointer;
+  transition: all 0.2s;
+  margin-top: 6px;
+  letter-spacing: 0.05em;
+}
+
+.add-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: rgba(0,212,255,0.06);
+}
+
+/* ── RUN BUTTON ── */
+.run-btn {
+  width: 100%;
+  margin-top: 1.25rem;
+  padding: 14px;
+  background: var(--lime);
+  border: none;
+  border-radius: 14px;
+  color: #0d0d12;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.34,1.56,0.64,1);
+  position: relative;
+  overflow: hidden;
+}
+
+.run-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255,255,255,0.25) 0%, transparent 60%);
+  pointer-events: none;
+}
+
+.run-btn:hover {
+  transform: translateY(-3px) scale(1.02);
+  box-shadow: 0 12px 40px rgba(200,255,0,0.4);
+}
+
+.run-btn:active { transform: scale(0.98); }
+
+/* ── RIGHT PANEL ── */
+.right-col { display: flex; flex-direction: column; gap: 14px; }
+
+/* ── METRICS ── */
+.metrics-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.metric-tile {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  padding: 14px 14px 12px;
+  backdrop-filter: blur(20px);
+  position: relative;
+  overflow: hidden;
+  animation: popIn 0.3s cubic-bezier(0.34,1.56,0.64,1) both;
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.metric-tile .m-num {
+  font-family: 'Unbounded', sans-serif;
+  font-size: 1.4rem;
+  font-weight: 900;
+  line-height: 1;
+  margin-bottom: 5px;
+  letter-spacing: -0.03em;
+}
+
+.metric-tile .m-lbl {
+  font-size: 0.58rem;
+  color: var(--muted);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1.4;
+}
+
+.metric-tile .m-glow {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  top: -20px;
+  right: -10px;
+  opacity: 0.15;
+  filter: blur(20px);
+}
+
+/* ── GANTT ── */
+.gantt-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 1.25rem;
+  backdrop-filter: blur(20px);
+  animation: slideUp 0.35s ease both;
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.gantt-scroll { overflow-x: auto; padding-bottom: 4px; }
+
+.gantt-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.legend-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.65rem;
+  color: var(--muted);
+  background: rgba(255,255,255,0.04);
+  border: 1px solid var(--card-border);
+  border-radius: 99px;
+  padding: 4px 10px;
+}
+
+.legend-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.gantt-track {
+  display: flex;
+  gap: 3px;
+  min-width: max-content;
+  margin-bottom: 6px;
+}
+
+.g-block {
+  height: 48px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+  position: relative;
+}
+
+.g-block:hover { opacity: 0.82; transform: scaleY(1.06); }
+
+.g-block::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(13,13,18,0.95);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: 'DM Mono', monospace;
+  font-size: 0.62rem;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+  z-index: 20;
+  font-weight: 400;
+  color: var(--text);
+}
+
+.g-block:hover::after { opacity: 1; }
+
+.gantt-ticks {
+  display: flex;
+  gap: 3px;
+  min-width: max-content;
+}
+
+.g-tick {
+  font-size: 0.58rem;
+  color: var(--muted);
+  flex-shrink: 0;
+  text-align: left;
+}
+
+/* Per-process timelines */
+.proc-timelines { margin-top: 14px; }
+
+.ptl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.ptl-pid {
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.62rem;
+  font-weight: 700;
+  width: 28px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.ptl-bar {
+  flex: 1;
+  height: 16px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 6px;
+  position: relative;
+  overflow: hidden;
+}
+
+.ptl-seg {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 4px;
+  transition: opacity 0.2s;
+}
+
+/* ── TABLE ── */
+.table-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  overflow: hidden;
+  backdrop-filter: blur(20px);
+  animation: slideUp 0.4s 0.05s ease both;
+}
+
+.table-head {
+  background: rgba(255,255,255,0.04);
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1fr 1.2fr 1.2fr 1fr;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.table-head span {
+  font-size: 0.58rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-align: right;
+}
+
+.table-head span:first-child { text-align: left; }
+
+.table-body {}
+
+.t-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1fr 1.2fr 1.2fr 1fr;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--card-border);
+  align-items: center;
+  transition: background 0.15s;
+  animation: rowFade 0.3s ease both;
+}
+
+@keyframes rowFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.t-row:last-child { border-bottom: none; }
+.t-row:hover { background: rgba(255,255,255,0.03); }
+
+.t-row span {
+  font-size: 0.72rem;
+  text-align: right;
+  color: var(--text);
+}
+
+.t-row span:first-child { text-align: left; }
+
+.pid-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+
+.pid-swatch {
+  width: 8px; height: 8px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.val-good { color: var(--mint); }
+.val-bad  { color: var(--pink); }
+
+/* ── ALGO BADGE ── */
+.algo-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(200,255,0,0.08);
+  border: 1px solid rgba(200,255,0,0.22);
+  border-radius: 99px;
+  padding: 6px 14px;
+  font-size: 0.65rem;
+  color: var(--lime);
+  font-weight: 500;
+  margin-bottom: 1rem;
+  letter-spacing: 0.04em;
+  animation: popIn 0.25s ease;
+}
+
+/* ── PLACEHOLDER ── */
+.placeholder {
+  background: var(--card);
+  border: 1px dashed var(--card-border);
+  border-radius: 20px;
+  padding: 4rem 2rem;
+  text-align: center;
+  backdrop-filter: blur(20px);
+}
+
+.placeholder-icon {
+  font-size: 2.5rem;
+  margin-bottom: 1rem;
+  display: block;
+  animation: spin 4s linear infinite;
+}
+
+@keyframes spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.placeholder p {
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.8;
+}
+
+.placeholder strong { color: var(--lime); font-family: 'Unbounded', sans-serif; font-size: 0.7rem; }
+
+/* Scrollbar */
+::-webkit-scrollbar { height: 3px; width: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(200,255,0,0.3); border-radius: 2px; }
+
+@media (max-width: 860px) {
+  .bento { grid-template-columns: 1fr; }
+  .metrics-row { grid-template-columns: repeat(2, 1fr); }
+  .header-title { font-size: 1.8rem; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="header">
+    <div>
+      <div class="header-title">
+        <span class="title-line1">CPU SCHED</span>
+        <span class="title-line2">VISUALIZER</span>
+      </div>
+    </div>
+    <div class="header-meta">
+      <span class="pill pill-lime"><span class="dot-live"></span>Operating Systems</span>
+      <span class="pill pill-pink">✦ OS Project Demo</span>
+    </div>
+  </div>
+
+  <div class="bento">
+
+    <!-- LEFT CONFIG -->
+    <div class="bento-card">
+      <div class="card-tag">Algorithm</div>
+      <div class="algo-grid">
+        <button class="algo-btn active" data-algo="fcfs">
+          <span class="aname">FCFS</span>
+          <span class="adesc">First come, first serve</span>
+        </button>
+        <button class="algo-btn" data-algo="sjf">
+          <span class="aname">SJF</span>
+          <span class="adesc">Shortest job first</span>
+        </button>
+        <button class="algo-btn" data-algo="rr">
+          <span class="aname">Round Robin</span>
+          <span class="adesc">Time-sliced turns</span>
+        </button>
+        <button class="algo-btn" data-algo="priority">
+          <span class="aname">Priority</span>
+          <span class="adesc">Lower # = higher prio</span>
+        </button>
+      </div>
+
+      <div class="q-row" id="qRow" style="display:none;">
+        <label>⏱ Time quantum</label>
+        <input type="number" id="quantum" value="2" min="1" max="20">
+        <span>ms</span>
+      </div>
+
+      <div class="card-tag" style="margin-top:.5rem;">Processes</div>
+
+      <div class="proc-cols">
+        <span>pid</span><span>arrive</span><span>burst</span><span>prior.</span><span></span>
+      </div>
+      <div id="procList"></div>
+      <button class="add-btn" id="addBtn">＋ add process</button>
+      <button class="run-btn" id="runBtn">▶ Run it</button>
+    </div>
+
+    <!-- RIGHT RESULTS -->
+    <div class="right-col" id="rightCol">
+      <div class="placeholder" id="placeholder">
+        <span class="placeholder-icon">⚙</span>
+        <p>Set up your processes on the left<br>then hit <strong>▶ RUN IT</strong> to simulate</p>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+const COLORS = [
+  { bg:'#c8ff00', text:'#0d1200' },
+  { bg:'#ff2d78', text:'#fff' },
+  { bg:'#00d4ff', text:'#001a20' },
+  { bg:'#b388ff', text:'#0d0020' },
+  { bg:'#ff7043', text:'#1a0800' },
+  { bg:'#00ffc3', text:'#001a12' },
+  { bg:'#ffd740', text:'#1a1000' },
+  { bg:'#e040fb', text:'#1a001a' },
+];
+
+let processes = [
+  { id:'P1', arrival:0, burst:5, priority:2 },
+  { id:'P2', arrival:1, burst:3, priority:1 },
+  { id:'P3', arrival:2, burst:8, priority:3 },
+  { id:'P4', arrival:3, burst:2, priority:2 },
+];
+let algo = 'fcfs';
+
+function pColor(id) {
+  const i = processes.findIndex(p => p.id === id);
+  return COLORS[(i < 0 ? 0 : i) % COLORS.length];
+}
+
+function renderProcs() {
+  const list = document.getElementById('procList');
+  list.innerHTML = '';
+  processes.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'proc-row';
+    row.innerHTML = `
+      <input class="pid" value="${p.id}" data-i="${i}" data-f="id" style="color:${COLORS[i%COLORS.length].bg}">
+      <input type="number" value="${p.arrival}" min="0" data-i="${i}" data-f="arrival">
+      <input type="number" value="${p.burst}" min="1" data-i="${i}" data-f="burst">
+      <input type="number" value="${p.priority}" min="1" data-i="${i}" data-f="priority" style="opacity:${algo==='priority'?1:0.4}">
+      <button class="del-btn" data-del="${i}">×</button>
+    `;
+    list.appendChild(row);
+  });
+  list.querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('input', e => {
+      const i = +e.target.dataset.i, f = e.target.dataset.f;
+      processes[i][f] = f === 'id' ? e.target.value.trim() : (+e.target.value || 0);
+    });
+  });
+  list.querySelectorAll('[data-del]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      processes.splice(+e.target.dataset.del, 1);
+      renderProcs();
+    });
+  });
+}
+
+document.getElementById('addBtn').addEventListener('click', () => {
+  processes.push({ id:`P${processes.length+1}`, arrival:0, burst:4, priority:1 });
+  renderProcs();
+});
+
+document.querySelectorAll('.algo-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.algo-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    algo = btn.dataset.algo;
+    document.getElementById('qRow').style.display = algo === 'rr' ? 'flex' : 'none';
+    renderProcs();
+  });
+});
+
+// ── Algorithms ─────────────────────────────────────────────────
+
+function fcfs(ps) {
+  const s = [...ps].sort((a,b) => a.arrival - b.arrival);
+  const tl=[],res=[]; let t=0;
+  s.forEach(p => {
+    if(t < p.arrival) t = p.arrival;
+    tl.push({id:p.id, start:t, end:t+p.burst});
+    res.push({...p, finish:t+p.burst, tat:t+p.burst-p.arrival, wt:t-p.arrival, resp:t-p.arrival});
+    t += p.burst;
+  });
+  return {tl,res};
+}
+
+function sjf(ps) {
+  const procs = ps.map(p => ({...p, done:false}));
+  const tl=[],res=[]; let t=0,fin=0;
+  while(fin < procs.length) {
+    const avail = procs.filter(p => !p.done && p.arrival <= t);
+    if(!avail.length){t++;continue;}
+    avail.sort((a,b) => a.burst-b.burst||a.arrival-b.arrival);
+    const p = avail[0];
+    const orig = procs.find(x => x.id===p.id&&!x.done);
+    tl.push({id:p.id, start:t, end:t+p.burst});
+    res.push({...p, finish:t+p.burst, tat:t+p.burst-p.arrival, wt:t-p.arrival, resp:t-p.arrival});
+    orig.done=true; t+=p.burst; fin++;
+  }
+  return {tl,res};
+}
+
+function rr(ps, q) {
+  const procs = ps.map(p => ({...p,rem:p.burst,firstRun:-1})).sort((a,b)=>a.arrival-b.arrival);
+  const queue=[],tl=[],res=[]; let t=0; const added=new Set();
+  const enq = time => procs.forEach((p,i)=>{ if(!added.has(i)&&p.arrival<=time&&p.rem>0){queue.push(i);added.add(i);} });
+  enq(0);
+  if(!queue.length){t=procs[0].arrival;enq(t);}
+  while(queue.length) {
+    const idx=queue.shift(); const p=procs[idx];
+    if(t<p.arrival) t=p.arrival;
+    if(p.firstRun<0) p.firstRun=t;
+    const run=Math.min(q,p.rem);
+    tl.push({id:p.id,start:t,end:t+run}); t+=run; p.rem-=run; enq(t);
+    if(p.rem>0) queue.push(idx);
+    else res.push({...p, finish:t, tat:t-p.arrival, wt:t-p.arrival-p.burst, resp:p.firstRun-p.arrival});
+  }
+  return {tl,res};
+}
+
+function priority(ps) {
+  const procs = ps.map(p => ({...p,rem:p.burst,firstRun:-1}));
+  const tl=[],res=[]; let t=0,fin=0;
+  const done=new Array(procs.length).fill(false);
+  let curId=null,segStart=0;
+  while(fin<procs.length) {
+    const avail=procs.filter((p,i)=>!done[i]&&p.arrival<=t&&p.rem>0);
+    if(!avail.length){t++;continue;}
+    avail.sort((a,b)=>a.priority-b.priority||a.arrival-b.arrival);
+    const p=avail[0];
+    if(p.firstRun<0) p.firstRun=t;
+    if(curId!==p.id){if(curId!==null)tl.push({id:curId,start:segStart,end:t});curId=p.id;segStart=t;}
+    p.rem--; t++;
+    if(p.rem===0){
+      tl.push({id:p.id,start:segStart,end:t}); curId=null;
+      const i=procs.indexOf(p); done[i]=true;
+      res.push({...p,finish:t,tat:t-p.arrival,wt:t-p.arrival-p.burst,resp:p.firstRun-p.arrival});
+      fin++;
+    }
+  }
+  const merged=[];
+  tl.forEach(b=>{
+    if(merged.length&&merged[merged.length-1].id===b.id&&merged[merged.length-1].end===b.start)
+      merged[merged.length-1].end=b.end;
+    else merged.push({...b});
+  });
+  return {tl:merged,res};
+}
+
+// ── Render ─────────────────────────────────────────────────────
+
+document.getElementById('runBtn').addEventListener('click', () => {
+  if(!processes.length) return;
+  const q = +document.getElementById('quantum').value || 2;
+  let result;
+  if(algo==='fcfs') result=fcfs(processes);
+  else if(algo==='sjf') result=sjf(processes);
+  else if(algo==='rr') result=rr(processes,q);
+  else result=priority(processes);
+  render(result);
+});
+
+function render({tl, res}) {
+  const makespan = tl[tl.length-1].end;
+  const totalBurst = processes.reduce((s,p)=>s+p.burst,0);
+  const avgWT = (res.reduce((s,r)=>s+r.wt,0)/res.length).toFixed(2);
+  const avgTAT = (res.reduce((s,r)=>s+r.tat,0)/res.length).toFixed(2);
+  const util = ((totalBurst/makespan)*100).toFixed(1);
+  const avgResp = (res.reduce((s,r)=>s+r.resp,0)/res.length).toFixed(2);
+
+  const algoNames = {
+    fcfs: 'First Come First Serve',
+    sjf: 'Shortest Job First',
+    rr: `Round Robin · Q=${document.getElementById('quantum').value}`,
+    priority: 'Priority Scheduling'
+  };
+
+  const UNIT = 30;
+  const pids = [...new Set(tl.map(b=>b.id))];
+
+  const rc = document.getElementById('rightCol');
+  rc.innerHTML = '';
+
+  // Badge
+  const badge = document.createElement('div');
+  badge.className = 'algo-active-badge';
+  badge.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:var(--lime);display:inline-block;"></span> ${algoNames[algo]}`;
+  rc.appendChild(badge);
+
+  // Metrics
+  const mWrap = document.createElement('div');
+  mWrap.className = 'metrics-row';
+  const mData = [
+    { val: avgWT + ' ms', label: 'Avg Waiting', color: '#ff2d78', delay: 0 },
+    { val: avgTAT + ' ms', label: 'Avg Turnaround', color: '#c8ff00', delay: 0.05 },
+    { val: util + '%', label: 'CPU Utilization', color: '#00d4ff', delay: 0.1 },
+    { val: avgResp + ' ms', label: 'Avg Response', color: '#b388ff', delay: 0.15 },
+  ];
+  mData.forEach(m => {
+    const tile = document.createElement('div');
+    tile.className = 'metric-tile';
+    tile.style.animationDelay = m.delay + 's';
+    tile.innerHTML = `
+      <div class="m-glow" style="background:${m.color}"></div>
+      <div class="m-num" style="color:${m.color}">${m.val}</div>
+      <div class="m-lbl">${m.label}</div>
+    `;
+    mWrap.appendChild(tile);
+  });
+  rc.appendChild(mWrap);
+
+  // Gantt card
+  const gc = document.createElement('div');
+  gc.className = 'gantt-card';
+
+  // Legend
+  const legend = document.createElement('div');
+  legend.className = 'gantt-legend';
+  pids.forEach(id => {
+    const c = pColor(id);
+    legend.innerHTML += `<span class="legend-chip"><span class="legend-dot" style="background:${c.bg}"></span>${id}</span>`;
+  });
+  gc.appendChild(legend);
+
+  // Gantt scroll
+  const scroll = document.createElement('div');
+  scroll.className = 'gantt-scroll';
+
+  const track = document.createElement('div');
+  track.className = 'gantt-track';
+  tl.forEach(b => {
+    const w = (b.end - b.start) * UNIT;
+    const c = pColor(b.id);
+    const el = document.createElement('div');
+    el.className = 'g-block';
+    el.style.cssText = `width:${w}px; background:${c.bg}; color:${c.text};`;
+    el.textContent = b.id;
+    el.setAttribute('data-tip', `${b.id}: ${b.start}→${b.end} (${b.end-b.start}ms)`);
+    track.appendChild(el);
+  });
+  scroll.appendChild(track);
+
+  // Ticks
+  const ticksRow = document.createElement('div');
+  ticksRow.className = 'gantt-ticks';
+  const times = [...new Set([...tl.map(b=>b.start), makespan])].sort((a,b)=>a-b);
+  let prev = 0;
+  times.forEach(t => {
+    const el = document.createElement('div');
+    el.className = 'g-tick';
+    el.style.width = ((t-prev)*UNIT + (prev===0?0:3)) + 'px';
+    el.textContent = t;
+    ticksRow.appendChild(el);
+    prev = t;
+  });
+  scroll.appendChild(ticksRow);
+  gc.appendChild(scroll);
+
+  // Per-process timelines
+  const ptlWrap = document.createElement('div');
+  ptlWrap.className = 'proc-timelines';
+  pids.forEach(id => {
+    const c = pColor(id);
+    const row = document.createElement('div');
+    row.className = 'ptl-row';
+    const pidEl = document.createElement('div');
+    pidEl.className = 'ptl-pid';
+    pidEl.style.color = c.bg;
+    pidEl.textContent = id;
+    const bar = document.createElement('div');
+    bar.className = 'ptl-bar';
+    tl.filter(b=>b.id===id).forEach(b => {
+      const seg = document.createElement('div');
+      seg.className = 'ptl-seg';
+      seg.style.cssText = `left:${(b.start/makespan)*100}%; width:${((b.end-b.start)/makespan)*100}%; background:${c.bg};`;
+      bar.appendChild(seg);
+    });
+    row.appendChild(pidEl); row.appendChild(bar);
+    ptlWrap.appendChild(row);
+  });
+  gc.appendChild(ptlWrap);
+  rc.appendChild(gc);
+
+  // Table
+  const tableCard = document.createElement('div');
+  tableCard.className = 'table-card';
+  tableCard.innerHTML = `
+    <div class="table-head">
+      <span>Process</span><span>Arrival</span><span>Burst</span><span>Finish</span>
+      <span>Turnaround</span><span>Waiting</span><span>Response</span>
+    </div>
+    <div class="table-body" id="tBody"></div>
+  `;
+  rc.appendChild(tableCard);
+
+  const tbody = tableCard.querySelector('#tBody');
+  const avgWTn = parseFloat(avgWT);
+  const avgTATn = parseFloat(avgTAT);
+  res.sort((a,b)=>{
+    const na=parseInt(a.id.replace(/\D/g,''))||0;
+    const nb=parseInt(b.id.replace(/\D/g,''))||0;
+    return na-nb||a.id.localeCompare(b.id);
+  }).forEach((r,i) => {
+    const c = pColor(r.id);
+    const row = document.createElement('div');
+    row.className = 't-row';
+    row.style.animationDelay = (i*0.05)+'s';
+    const wtClass = r.wt > avgWTn*1.3 ? 'val-bad' : r.wt < avgWTn*0.7 ? 'val-good' : '';
+    const tatClass = r.tat > avgTATn*1.3 ? 'val-bad' : r.tat < avgTATn*0.7 ? 'val-good' : '';
+    row.innerHTML = `
+      <span><span class="pid-tag"><span class="pid-swatch" style="background:${c.bg}"></span>${r.id}</span></span>
+      <span>${r.arrival}</span>
+      <span>${r.burst}</span>
+      <span>${r.finish}</span>
+      <span class="${tatClass}">${r.tat}</span>
+      <span class="${wtClass}">${r.wt}</span>
+      <span>${r.resp}</span>
+    `;
+    tbody.appendChild(row);
+  });
+}
+
+renderProcs();
+</script>
+</body>
+</html>
